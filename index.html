@@ -29,9 +29,10 @@
     your instance — a reserved namespace of side-effect-free landing pages — so
     published links can never point at arbitrary pages in your instance.</p>
 
-    <p>Your instance URL will be saved in your browser's local storage, and
-    this page makes no network requests other than redirecting you into your
-    instance.</p>
+    <p>Your instance URL is saved in your browser, in a cookie that
+    cloudinabottle.org and hosted spaces share (creating a hosted space sets it
+    too). This page makes no network requests other than redirecting you into
+    your instance.</p>
 
     <p>Visiting <code id="bare-url">my.cloudinabottle.org</code> without any
     additional URL arguments will land you back on this page if you need to
@@ -59,6 +60,46 @@
 <script>
 (function() {
     var STORAGE_KEY = "cloudinabottle_instance_url";
+    // The instance cookie every *.cloudinabottle.org site shares (imbue-hosted-spaces' lib/frontend
+    // frontend.instance): percent-encoded JSON, {"url": "https://alice.bottle.cloud", "kind": "managed"}.
+    var COOKIE_NAME = "ciab_instance";
+    var COOKIE_MAX_AGE = 400 * 24 * 60 * 60;
+
+    // Only an origin (scheme and host, maybe a port), like the sites check it.
+    function cleanOrigin(raw) {
+        try {
+            var url = new URL(raw);
+        } catch (e) {
+            return "";
+        }
+        if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) return "";
+        return url.origin;
+    }
+
+    function readCookie() {
+        var parts = document.cookie ? document.cookie.split("; ") : [];
+        for (var i = 0; i < parts.length; i++) {
+            if (parts[i].indexOf(COOKIE_NAME + "=") !== 0) continue;
+            try {
+                var data = JSON.parse(decodeURIComponent(parts[i].slice(COOKIE_NAME.length + 1)));
+                return data && typeof data.url === "string" ? cleanOrigin(data.url) : "";
+            } catch (e) {
+                return "";
+            }
+        }
+        return "";
+    }
+
+    function writeCookie(origin) {
+        var host = new URL(origin).hostname;
+        var kind = /\.bottle\.cloud$/.test(host) ? "managed" : "self-hosted";
+        var value = encodeURIComponent(JSON.stringify({url: origin, kind: kind}));
+        // The parent domain, so cloudinabottle.org and hosted spaces see it too; served elsewhere (a local copy),
+        // a cookie for this host only.
+        var domain = /(^|\.)cloudinabottle\.org$/.test(loc.hostname) ? "; Domain=cloudinabottle.org" : "";
+        var secure = loc.protocol === "https:" ? "; Secure" : "";
+        document.cookie = COOKIE_NAME + "=" + value + "; Path=/; Max-Age=" + COOKIE_MAX_AGE + "; SameSite=Lax" + domain + secure;
+    }
 
     // Only /redirect/... paths are forwardable, and the full path (prefix
     // included) is forwarded verbatim, so links can only land inside the
@@ -84,7 +125,12 @@
         document.getElementById("unknown-notice").hidden = false;
     }
 
-    var saved = localStorage.getItem(STORAGE_KEY);
+    // The shared cookie first; this page's own older localStorage entry for browsers that only have that.
+    var saved = readCookie();
+    if (!saved) {
+        saved = cleanOrigin(localStorage.getItem(STORAGE_KEY) || "");
+        if (saved) writeCookie(saved);
+    }
     if (saved && forward) {
         window.location.replace(saved + forward);
         return;
@@ -137,6 +183,7 @@
         var url = normalizeUrl(input.value);
         if (!url) return;
         localStorage.setItem(STORAGE_KEY, url);
+        if (cleanOrigin(url)) writeCookie(cleanOrigin(url));
         if (forward) {
             window.location.replace(url + forward);
         }
